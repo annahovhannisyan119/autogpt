@@ -937,6 +937,57 @@ def test_stream_chat_dedup_key_released_even_when_redis_delete_raises(
     mock_redis.delete.assert_called_once()
 
 
+# ─── DELETE /sessions/{id} — async sandbox cleanup ─────────────────────
+
+
+def test_delete_session_schedules_sandbox_cleanup_when_e2b_active(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.delete_chat_session",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=type("Cfg", (), {"e2b_active": True, "e2b_api_key": "api-key"})(),
+    )
+    mock_create_task = mocker.patch("backend.api.features.chat.routes.asyncio.create_task")
+    mocker.patch(
+        "backend.api.features.chat.routes._cleanup_sandbox",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+
+    response = client.delete("/sessions/sess-delete")
+
+    assert response.status_code == 204
+    mock_create_task.assert_called_once()
+    mock_create_task.call_args.args[0].close()
+
+
+def test_delete_session_skips_sandbox_cleanup_when_e2b_inactive(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.delete_chat_session",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.ChatConfig",
+        return_value=type("Cfg", (), {"e2b_active": False, "e2b_api_key": None})(),
+    )
+    mock_create_task = mocker.patch("backend.api.features.chat.routes.asyncio.create_task")
+
+    response = client.delete("/sessions/sess-delete")
+
+    assert response.status_code == 204
+    mock_create_task.assert_not_called()
+
+
 # ─── DELETE /sessions/{id}/stream — disconnect listeners ──────────────
 
 

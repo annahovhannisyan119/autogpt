@@ -1,6 +1,7 @@
 from typing import cast
 
 import pytest
+import pytest_mock
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionMessageParam,
@@ -16,6 +17,7 @@ from .model import (
     ChatMessage,
     ChatSession,
     Usage,
+    delete_chat_session,
     get_chat_session,
     is_message_duplicate,
     maybe_append_user_message,
@@ -131,6 +133,55 @@ async def test_chatsession_db_storage(setup_test_user, test_user_id):
                 loaded.tool_calls is not None
             ), f"Tool calls missing for {orig.role} message"
             assert len(orig.tool_calls) == len(loaded.tool_calls)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_delete_chat_session_schedules_browser_cleanup(
+    mocker: pytest_mock.MockerFixture,
+):
+    db = mocker.MagicMock()
+    db.delete_chat_session = mocker.AsyncMock(return_value=True)
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    redis = mocker.AsyncMock()
+    redis.delete = mocker.AsyncMock(return_value=1)
+    mocker.patch(
+        "backend.copilot.model.get_redis_async",
+        new_callable=mocker.AsyncMock,
+        return_value=redis,
+    )
+    mock_create_task = mocker.patch("backend.copilot.model.asyncio.create_task")
+
+    deleted = await delete_chat_session("sess-1", "user-1")
+
+    assert deleted is True
+    db.delete_chat_session.assert_awaited_once_with("sess-1", "user-1")
+    redis.delete.assert_awaited_once_with("chat:session:sess-1")
+    mock_create_task.assert_called_once()
+    mock_create_task.call_args.args[0].close()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_delete_chat_session_does_not_schedule_cleanup_without_user_id(
+    mocker: pytest_mock.MockerFixture,
+):
+    db = mocker.MagicMock()
+    db.delete_chat_session = mocker.AsyncMock(return_value=True)
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    redis = mocker.AsyncMock()
+    redis.delete = mocker.AsyncMock(return_value=1)
+    mocker.patch(
+        "backend.copilot.model.get_redis_async",
+        new_callable=mocker.AsyncMock,
+        return_value=redis,
+    )
+    mock_create_task = mocker.patch("backend.copilot.model.asyncio.create_task")
+
+    deleted = await delete_chat_session("sess-1", None)
+
+    assert deleted is True
+    mock_create_task.assert_not_called()
 
 
 # --------------------------------------------------------------------------- #
