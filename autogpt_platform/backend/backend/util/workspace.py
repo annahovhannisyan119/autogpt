@@ -5,6 +5,7 @@ This module provides a high-level interface for workspace file operations,
 combining the storage backend and database layer.
 """
 
+import asyncio
 import logging
 import mimetypes
 import uuid
@@ -12,8 +13,9 @@ from typing import Optional
 
 from prisma.errors import UniqueViolationError
 
+from backend.copilot.rate_limit import get_workspace_storage_limit_bytes
 from backend.data.db_accessors import workspace_db
-from backend.data.workspace import WorkspaceFile
+from backend.data.workspace import WorkspaceFile, get_workspace_total_size
 from backend.util.settings import Config
 from backend.util.virus_scanner import scan_content_safe
 from backend.util.workspace_storage import compute_file_checksum, get_workspace_storage
@@ -185,11 +187,7 @@ class WorkspaceManager:
                 f"{Config().max_file_size_mb}MB limit"
             )
 
-        # Scan here — callers must NOT duplicate this scan.
-        # WorkspaceManager owns virus scanning for all persisted files.
-        await scan_content_safe(content, filename=filename)
-
-        # Determine path with session scoping
+        # Determine path with session scoping (needed before quota check for overwrites)
         if path is None:
             path = f"/{filename}"
         elif not path.startswith("/"):
@@ -198,16 +196,46 @@ class WorkspaceManager:
         # Resolve path with session prefix
         path = self._resolve_path(path)
 
-        # Check if file exists at path (only error for non-overwrite case)
-        # For overwrite=True, we let the write proceed and handle via UniqueViolationError
-        # This ensures the new file is written to storage BEFORE the old one is deleted,
-        # preventing data loss if the new write fails
+        # Enforce per-user workspace storage quota (tier-based).
+        # For overwrites, subtract the existing file's size so replacing a file
+        # with a same-size or smaller file is not rejected near the cap.
+        storage_limit, current_usage = await asyncio.gather(
+            get_workspace_storage_limit_bytes(self.user_id),
+            get_workspace_total_size(self.workspace_id),
+        )
+        if overwrite:
+            db = workspace_db()
+            existing = await db.get_workspace_file_by_path(self.workspace_id, path)
+            if existing is not None:
+                current_usage = max(0, current_usage - existing.size_bytes)
+
+        projected_usage = current_usage + len(content)
+        if storage_limit > 0 and projected_usage > storage_limit:
+            used_pct = (current_usage / storage_limit) * 100
+            raise ValueError(
+                f"Storage limit exceeded: {current_usage:,} bytes used "
+                f"of {storage_limit:,} bytes ({used_pct:.1f}%)"
+            )
+        if storage_limit > 0 and projected_usage / storage_limit >= 0.8:
+            logger.warning(
+                f"User {self.user_id} workspace storage at "
+                f"{projected_usage / storage_limit * 100:.1f}% "
+                f"({projected_usage} / {storage_limit} bytes)"
+            )
+
+        # Check if file exists at path (only error for non-overwrite case).
+        # Done before virus scanning so a cheap duplicate-path check isn't
+        # blocked by a potentially slow or unavailable scanner.
         db = workspace_db()
 
         if not overwrite:
             existing = await db.get_workspace_file_by_path(self.workspace_id, path)
             if existing is not None:
                 raise ValueError(f"File already exists at path: {path}")
+
+        # Scan here — callers must NOT duplicate this scan.
+        # WorkspaceManager owns virus scanning for all persisted files.
+        await scan_content_safe(content, filename=filename)
 
         # Auto-detect MIME type if not provided
         if mime_type is None:
