@@ -7,6 +7,7 @@ import { ArtifactCard } from "../../ArtifactCard/ArtifactCard";
 import { AskQuestionTool } from "../../../tools/AskQuestion/AskQuestion";
 import { ConnectIntegrationTool } from "../../../tools/ConnectIntegrationTool/ConnectIntegrationTool";
 import { CreateAgentTool } from "../../../tools/CreateAgent/CreateAgent";
+import { DecomposeGoalTool } from "../../../tools/DecomposeGoal/DecomposeGoal";
 import { EditAgentTool } from "../../../tools/EditAgent/EditAgent";
 import {
   CreateFeatureRequestTool,
@@ -94,6 +95,8 @@ interface Props {
   messageID: string;
   partIndex: number;
   onRetry?: () => void;
+  isLastMessage?: boolean;
+  isMessageStreaming?: boolean;
 }
 
 export function MessagePartRenderer({
@@ -101,6 +104,8 @@ export function MessagePartRenderer({
   messageID,
   partIndex,
   onRetry,
+  isLastMessage,
+  isMessageStreaming,
 }: Props) {
   const key = `${messageID}-${partIndex}`;
 
@@ -180,6 +185,15 @@ export function MessagePartRenderer({
     case "tool-run_agent":
     case "tool-schedule_agent":
       return <RunAgentTool key={key} part={part as ToolUIPart} />;
+    case "tool-decompose_goal":
+      return (
+        <DecomposeGoalTool
+          key={key}
+          part={part as ToolUIPart}
+          isLastMessage={isLastMessage}
+          isMessageStreaming={isMessageStreaming}
+        />
+      );
     case "tool-create_agent":
       return <CreateAgentTool key={key} part={part as ToolUIPart} />;
     case "tool-edit_agent":

@@ -2,7 +2,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, AsyncIterator, Self, cast
+from typing import Any, AsyncIterator, Callable, Self, cast
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -707,6 +707,71 @@ async def append_and_save_message(
             logger.warning(f"Cache write failed for session {session_id}: {e}")
             # Invalidate the stale entry so future reads fall back to DB,
             # preventing a retry from bypassing the idempotency check above.
+            await invalidate_session_cache(session_id)
+
+        return session
+
+
+async def append_message_if(
+    session_id: str,
+    message: ChatMessage,
+    predicate: Callable[["ChatSession"], bool],
+) -> "ChatSession | None":
+    """Atomically append a message iff ``predicate(session)`` returns True.
+
+    Used by fire-and-forget tasks that need to no-op if the session state
+    has moved on while they were waiting (e.g. the decompose_goal server-side
+    auto-approve timer: skip the approval if the user has already sent a
+    message). The predicate runs inside the session lock, so the check and
+    the append are one atomic operation — no race with concurrent appends.
+
+    Returns the updated session on append, or ``None`` if the predicate
+    rejected, the session no longer exists, the lock could not be acquired,
+    or the append failed.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        # Without the lock, concurrent callers could both read the same DB
+        # state, both pass the predicate, and both append — producing
+        # duplicate messages. Since ``append_message_if`` only powers
+        # non-critical fire-and-forget flows (e.g. decompose_goal
+        # auto-approve), skipping on lock failure is safer than risking a
+        # duplicate. The user can still trigger the action manually.
+        if not lock_acquired:
+            logger.warning(
+                "append_message_if: skipping for session %s (lock not acquired)",
+                session_id,
+            )
+            return None
+        # Read from DB directly — the Redis cache can be stale because the
+        # executor's upsert_chat_session overwrites it with in-memory copies
+        # during streaming, which may not include messages appended by the
+        # API server in a different process (e.g. the client's "Approved").
+        session = await _get_session_from_db(session_id)
+        if session is None or not predicate(session):
+            return None
+
+        session.messages.append(message)
+        existing_message_count = await chat_db().get_next_sequence(session_id)
+
+        try:
+            await _save_session_to_db(
+                session,
+                existing_message_count,
+                skip_existence_check=True,
+            )
+        except Exception as e:
+            logger.error(
+                f"append_message_if: failed to persist message to "
+                f"session {session_id}: {e}"
+            )
+            return None
+
+        try:
+            await cache_chat_session(session)
+        except Exception as e:
+            logger.warning(f"Cache write failed for session {session_id}: {e}")
+            # Invalidate the stale entry so future reads fall back to DB,
+            # preventing a predicate check from acting on stale state.
             await invalidate_session_cache(session_id)
 
         return session

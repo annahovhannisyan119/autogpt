@@ -1347,6 +1347,9 @@
                       "$ref": "#/components/schemas/MCPToolsDiscoveredResponse"
                     },
                     { "$ref": "#/components/schemas/MCPToolOutputResponse" },
+                    {
+                      "$ref": "#/components/schemas/TaskDecompositionResponse"
+                    },
                     { "$ref": "#/components/schemas/MemoryStoreResponse" },
                     { "$ref": "#/components/schemas/MemorySearchResponse" },
                     {
@@ -1606,6 +1609,46 @@
         "summary": "Cancel Session Task",
         "description": "Cancel the active streaming task for a session.\n\nPublishes a cancel event to the executor via RabbitMQ FANOUT, then\npolls Redis until the task status flips from ``running`` or a timeout\n(5 s) is reached.  Returns only after the cancellation is confirmed.",
         "operationId": "postV2CancelSessionTask",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelSessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/cancel-auto-approve": {
+      "post": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Cancel Auto Approve Task",
+        "description": "Cancel the pending auto-approve timer for a decompose_goal plan.\n\nCalled by the frontend when the user clicks \"Modify\" on the build-plan\nbox. Without this, the server-side timer would fire the default\n\"Approved\" message while the user is still editing.",
+        "operationId": "postV2CancelAutoApproveTask",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
           {
@@ -9584,6 +9627,40 @@
         ],
         "title": "CreditTransactionType"
       },
+      "DecompositionStepModel": {
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "title": "Step Id",
+            "description": "Unique step identifier, e.g. 'step_1'"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Human-readable step description"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "description": "Action type: 'add_block', 'connect_blocks', 'configure', etc."
+          },
+          "block_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Block Name",
+            "description": "Block being added, if applicable"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Step status: pending, in_progress, completed, failed",
+            "default": "pending"
+          }
+        },
+        "type": "object",
+        "required": ["step_id", "description", "action"],
+        "title": "DecompositionStepModel",
+        "description": "A single step in a decomposed agent-building plan."
+      },
       "DeleteFileResponse": {
         "properties": { "deleted": { "type": "boolean", "title": "Deleted" } },
         "type": "object",
@@ -13103,6 +13180,7 @@
           "agent_builder_clarification_needed",
           "agent_builder_validation_result",
           "agent_builder_fix_result",
+          "task_decomposition",
           "block_list",
           "block_details",
           "block_output",
@@ -14386,6 +14464,56 @@
         "type": "object",
         "required": ["recent_searches", "providers", "top_blocks"],
         "title": "SuggestionsResponse"
+      },
+      "TaskDecompositionResponse": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ResponseType",
+            "default": "task_decomposition"
+          },
+          "message": { "type": "string", "title": "Message" },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal",
+            "description": "The original user goal"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/DecompositionStepModel" },
+            "type": "array",
+            "title": "Steps"
+          },
+          "step_count": {
+            "type": "integer",
+            "title": "Step Count",
+            "description": "Number of steps (auto-derived from steps list)",
+            "default": 0
+          },
+          "requires_approval": {
+            "type": "boolean",
+            "title": "Requires Approval",
+            "default": true
+          },
+          "auto_approve_seconds": {
+            "type": "integer",
+            "title": "Auto Approve Seconds",
+            "description": "Seconds the client should count down before auto-approving. Kept in sync with the server-side fallback timer, which runs a grace period longer to absorb network latency.",
+            "default": 60
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "UTC timestamp when the tool returned. The client uses this with auto_approve_seconds to compute the correct remaining countdown when the user reopens the session — so the timer reflects real elapsed time instead of restarting from zero."
+          }
+        },
+        "type": "object",
+        "required": ["message", "goal", "steps"],
+        "title": "TaskDecompositionResponse",
+        "description": "Response for decompose_goal tool — shows the plan to the user."
       },
       "TimezoneResponse": {
         "properties": {

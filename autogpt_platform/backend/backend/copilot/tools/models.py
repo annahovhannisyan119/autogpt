@@ -1,10 +1,10 @@
 """Pydantic models for tool responses."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from backend.data.graph import BaseGraph
 from backend.data.model import CredentialsMetaInput
@@ -35,6 +35,9 @@ class ResponseType(str, Enum):
     AGENT_BUILDER_CLARIFICATION_NEEDED = "agent_builder_clarification_needed"
     AGENT_BUILDER_VALIDATION_RESULT = "agent_builder_validation_result"
     AGENT_BUILDER_FIX_RESULT = "agent_builder_fix_result"
+
+    # Task decomposition (goal → sub-instructions)
+    TASK_DECOMPOSITION = "task_decomposition"
 
     # Block
     BLOCK_LIST = "block_list"
@@ -780,6 +783,60 @@ class AgentsMovedToFolderResponse(ToolResponseBase):
     agent_names: list[str] = []
     folder_id: str | None = None
     count: int = 0
+
+
+# Task decomposition models
+
+
+class DecompositionStepModel(BaseModel):
+    """A single step in a decomposed agent-building plan."""
+
+    step_id: str = Field(description="Unique step identifier, e.g. 'step_1'")
+    description: str = Field(description="Human-readable step description")
+    action: str = Field(
+        description="Action type: 'add_block', 'connect_blocks', 'configure', etc."
+    )
+    block_name: str | None = Field(
+        default=None, description="Block being added, if applicable"
+    )
+    status: str = Field(
+        default="pending",
+        description="Step status: pending, in_progress, completed, failed",
+    )
+
+
+class TaskDecompositionResponse(ToolResponseBase):
+    """Response for decompose_goal tool — shows the plan to the user."""
+
+    type: ResponseType = ResponseType.TASK_DECOMPOSITION
+    goal: str = Field(description="The original user goal")
+    steps: list[DecompositionStepModel]
+    step_count: int = Field(
+        default=0, description="Number of steps (auto-derived from steps list)"
+    )
+    requires_approval: bool = True
+    auto_approve_seconds: int = Field(
+        default=60,
+        description=(
+            "Seconds the client should count down before auto-approving. "
+            "Kept in sync with the server-side fallback timer, which runs a "
+            "grace period longer to absorb network latency."
+        ),
+    )
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        description=(
+            "UTC timestamp when the tool returned. The client uses this with "
+            "auto_approve_seconds to compute the correct remaining countdown "
+            "when the user reopens the session — so the timer reflects real "
+            "elapsed time instead of restarting from zero."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def sync_step_count(self) -> "TaskDecompositionResponse":
+        self.step_count = len(self.steps)
+        return self
 
 
 # --- Graphiti memory responses ---
