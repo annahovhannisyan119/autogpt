@@ -9,8 +9,8 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.constants import MAX_TOOL_WAIT_SECONDS
 from backend.copilot.model import ChatSession
 from backend.copilot.tracking import track_agent_run_success, track_agent_scheduled
-from backend.data.db_accessors import graph_db, library_db, user_db
-from backend.data.execution import ExecutionStatus
+from backend.data.db_accessors import execution_db, graph_db, library_db, user_db
+from backend.data.execution import ExecutionStatus, GraphExecutionWithNodes
 from backend.data.graph import GraphModel
 from backend.data.model import CredentialsMetaInput
 from backend.executor import utils as execution_utils
@@ -152,8 +152,11 @@ class RunAgentTool(BaseTool):
                 "wait_for_result": {
                     "type": "integer",
                     "description": (
-                        "Max seconds to wait for completion "
-                        f"(0-{MAX_TOOL_WAIT_SECONDS})."
+                        f"Seconds to wait (0-{MAX_TOOL_WAIT_SECONDS}). "
+                        "0 = fire-and-forget (returns execution_id). "
+                        ">0 blocks for final status/outputs, plus "
+                        "node_executions when dry_run. "
+                        "Prefer 120 for dry-run, 0 for real runs."
                     ),
                     "minimum": 0,
                     "maximum": MAX_TOOL_WAIT_SECONDS,
@@ -193,6 +196,25 @@ class RunAgentTool(BaseTool):
         # Validate at least one identifier is provided
         has_slug = params.username_agent_slug and "/" in params.username_agent_slug
         has_library_id = bool(params.library_agent_id)
+
+        # Builder-bound sessions can omit the identifier — the tool defaults
+        # to the bound graph so the assistant doesn't have to pass around
+        # IDs the user never sees.  We require a real string here so
+        # MagicMock-based tests (which auto-populate any attribute) do
+        # not accidentally opt in to builder behaviour.
+        raw_builder_id = getattr(
+            getattr(session, "metadata", None), "builder_graph_id", None
+        )
+        builder_graph_id: str | None = (
+            raw_builder_id if isinstance(raw_builder_id, str) else None
+        )
+        if builder_graph_id and user_id and not has_slug and not has_library_id:
+            library_agent = await library_db().get_library_agent_by_graph_id(
+                user_id, builder_graph_id
+            )
+            if library_agent:
+                params.library_agent_id = library_agent.id
+                has_library_id = True
 
         if not has_slug and not has_library_id:
             return ErrorResponse(
@@ -259,6 +281,20 @@ class RunAgentTool(BaseTool):
                 )
                 return ErrorResponse(
                     message=f"Agent '{identifier}' not found",
+                    session_id=session_id,
+                )
+
+            # Builder-bound sessions can only run their bound agent.  We
+            # resolve the graph first so the user sees a precise error that
+            # references the agent they actually asked to run, rather than
+            # pre-emptively rejecting every run request.
+            if builder_graph_id and graph.id != builder_graph_id:
+                return ErrorResponse(
+                    message=(
+                        "This chat is bound to the builder's current agent. "
+                        "Running a different agent is not allowed here."
+                    ),
+                    error="builder_session_graph_mismatch",
                     session_id=session_id,
                 )
 
@@ -669,6 +705,46 @@ class RunAgentTool(BaseTool):
 
             if completed and completed.status == ExecutionStatus.COMPLETED:
                 outputs = get_execution_outputs(completed)
+                # Inline the per-node execution trace on dry-runs so the
+                # LLM can inspect "did every block run, what did each
+                # produce?" without a follow-up view_agent_output call.
+                # Empty final outputs on a COMPLETED dry-run almost always
+                # mean a node silently produced nothing / a link was wired
+                # wrong — the trace is what lets the model debug that.
+                node_executions_data = None
+                if dry_run:
+                    try:
+                        detailed = await execution_db().get_graph_execution(
+                            user_id=user_id,
+                            execution_id=execution.id,
+                            include_node_executions=True,
+                        )
+                        if isinstance(detailed, GraphExecutionWithNodes):
+                            node_executions_data = [
+                                {
+                                    "node_id": ne.node_id,
+                                    "block_id": ne.block_id,
+                                    "status": ne.status.value,
+                                    "input_data": ne.input_data,
+                                    "output_data": dict(ne.output_data),
+                                    "start_time": (
+                                        ne.start_time.isoformat()
+                                        if ne.start_time
+                                        else None
+                                    ),
+                                    "end_time": (
+                                        ne.end_time.isoformat() if ne.end_time else None
+                                    ),
+                                }
+                                for ne in detailed.node_executions
+                            ]
+                    except Exception:
+                        logger.warning(
+                            "run_agent: failed to load node executions for "
+                            "dry-run %s; returning summary only",
+                            execution.id,
+                            exc_info=True,
+                        )
                 return AgentOutputResponse(
                     message=(
                         f"Agent '{library_agent.name}' completed successfully. "
@@ -685,6 +761,7 @@ class RunAgentTool(BaseTool):
                         started_at=completed.started_at,
                         ended_at=completed.ended_at,
                         outputs=outputs or {},
+                        node_executions=node_executions_data,
                     ),
                 )
             elif completed and completed.status == ExecutionStatus.FAILED:
