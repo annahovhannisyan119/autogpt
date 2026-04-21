@@ -14,7 +14,8 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
-from dataclasses import dataclass
+
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, cast
@@ -814,21 +815,18 @@ def _next_transient_backoff(
 async def _do_transient_backoff(
     backoff: int,
     state: _RetryState,
-    message_id: str,
-    session_id: str,
 ) -> AsyncIterator[StreamStatus]:
     """Emit a retry notification, sleep, and reset the SDK adapter.
 
     Yields a single :class:`StreamStatus` so the caller can forward it to
-    the client, then sleeps for *backoff* seconds and resets ``state.adapter``
-    and ``state.usage`` so the next attempt starts clean.
+    the client, then sleeps for *backoff* seconds and resets ``state.usage``
+    so the next attempt starts clean.
 
     Extracted from both exception handlers in the retry loop to remove
     near-identical code duplication.
     """
     yield StreamStatus(message=f"Connection interrupted, retrying in {backoff}s…")
     await asyncio.sleep(backoff)
-    state.adapter = SDKResponseAdapter(message_id=message_id, session_id=session_id)
     state.usage.reset()
 
 
@@ -1725,12 +1723,10 @@ def _dispatch_response(
         # Replace the delta with the stripped version for the SSE client.
         response = StreamTextDelta(id=response.id, delta=delta)
         if acc.has_tool_results and acc.has_appended_assistant:
-            acc.assistant_response = ChatMessage(role="assistant", content=delta)
-            acc.accumulated_tool_calls = []
-            acc.has_appended_assistant = False
+            acc.assistant_response.content = (
+                acc.assistant_response.content or ""
+            ) + delta
             acc.has_tool_results = False
-            ctx.session.messages.append(acc.assistant_response)
-            acc.has_appended_assistant = True
         else:
             acc.assistant_response.content = (
                 acc.assistant_response.content or ""
@@ -1960,7 +1956,11 @@ async def _run_stream_attempt(
         function up to `_MAX_STREAM_ATTEMPTS` times with reduced context.
     """
     acc = _StreamAccumulator(
-        assistant_response=ChatMessage(role="assistant", content=""),
+        assistant_response=ChatMessage(
+            id=ctx.message_id,
+            role="assistant",
+            content="",
+        ),
         accumulated_tool_calls=[],
     )
     ended_with_stream_error = False
@@ -2317,15 +2317,6 @@ async def _run_stream_attempt(
             # Subsequent StreamTextDelta dispatches accumulate content into
             # acc.assistant_response in-place (ChatMessage is mutable), so
             # the DB record is updated without a second append.
-            if (
-                acc.has_tool_results
-                and acc.has_appended_assistant
-                and any(isinstance(r, StreamTextDelta) for r in adapter_responses)
-            ):
-                acc.assistant_response = ChatMessage(role="assistant", content="")
-                acc.accumulated_tool_calls = []
-                acc.has_tool_results = False
-                ctx.session.messages.append(acc.assistant_response)
                 # acc.has_appended_assistant stays True — placeholder is live
 
             # When StreamFinish is in this batch (ResultMessage), flush any
@@ -3347,10 +3338,16 @@ async def stream_chat_completion_sdk(
             transcript_builder=transcript_builder,
             usage=_TokenUsage(),
         )
-
         attempt = 0
         _last_reset_attempt = -1
+        current_message_id = message_id
         while attempt < _MAX_STREAM_ATTEMPTS:
+            stream_ctx = replace(stream_ctx, message_id=current_message_id)
+            state.adapter = SDKResponseAdapter(
+                message_id=current_message_id,
+                session_id=session_id,
+            )
+
             # Reset transient retry counter per context-level attempt so
             # each attempt (original, compacted, no-transcript) gets the
             # full retry budget for transient errors.
@@ -3363,9 +3360,11 @@ async def stream_chat_completion_sdk(
                 fallback_model_activated_per_attempt = False
                 fallback_notified_per_attempt = False
                 _last_reset_attempt = attempt
+
             # Clear any stale stash signal from the previous attempt so
             # wait_for_stash() doesn't fire prematurely on a leftover event.
             reset_stash_event()
+
             # Reset tool-level circuit breaker so failures from a previous
             # (rolled-back) attempt don't carry over to the fresh attempt.
             reset_tool_failure_counters()
@@ -3441,14 +3440,13 @@ async def stream_chat_completion_sdk(
                 )
                 if attachments.hint:
                     state.query_message = f"{state.query_message}\n\n{attachments.hint}"
-                # warm_ctx is already baked into current_message via
-                # inject_user_context — no separate injection needed.
-                state.adapter = SDKResponseAdapter(
-                    message_id=message_id, session_id=session_id
-                )
-                # Reset token accumulators so a failed attempt's partial
-                # usage is not double-counted in the successful attempt.
-                state.usage.reset()
+
+            # warm_ctx is already baked into current_message via
+            # inject_user_context - no separate injection needed.
+
+            # Reset token accumulators so a failed attempt's partial
+            # usage is not double-counted in the successful attempt.
+            state.usage.reset()
 
             pre_attempt_msg_count = len(session.messages)
             # Snapshot transcript builder state — it maintains an
@@ -3510,10 +3508,9 @@ async def stream_chat_completion_sdk(
                             transient_retries,
                             max_transient_retries,
                         )
-                        async for evt in _do_transient_backoff(
-                            backoff, state, message_id, session_id
-                        ):
+                        async for evt in _do_transient_backoff(backoff, state):
                             yield evt
+                        current_message_id = str(uuid.uuid4())
                         continue  # retry the same context-level attempt
                 logger.warning(
                     "%s Stream error handled in attempt "
@@ -3594,10 +3591,9 @@ async def stream_chat_completion_sdk(
                             transient_retries,
                             max_transient_retries,
                         )
-                        async for evt in _do_transient_backoff(
-                            backoff, state, message_id, session_id
-                        ):
+                        async for evt in _do_transient_backoff(backoff, state):
                             yield evt
+                        current_message_id = str(uuid.uuid4())
                         continue  # retry same context-level attempt
                     # Retries exhausted — persist retryable marker so the
                     # frontend shows "Try again" after refresh.
@@ -3618,6 +3614,7 @@ async def stream_chat_completion_sdk(
                     ended_with_stream_error = True
                     break
                 attempt += 1  # advance to next context-level attempt
+                current_message_id = str(uuid.uuid4())
                 continue
         else:
             # while condition became False — all attempts exhausted without
