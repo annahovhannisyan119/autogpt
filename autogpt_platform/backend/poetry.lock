@@ -8783,18 +8783,21 @@ test = ["pytest (>=8.1,<9.0)", "pytest-rerunfailures (>=14.0,<15.0)"]
 
 [[package]]
 name = "zerobouncesdk"
-version = "1.1.2"
+version = "2.2.0"
 description = "ZeroBounce Python API - https://www.zerobounce.net."
 optional = false
 python-versions = ">=3.7"
 groups = ["main"]
 files = [
-    {file = "zerobouncesdk-1.1.2-py3-none-any.whl", hash = "sha256:a89febfb3adade01c314e6bad2113ad093f1e1cca6ddf9fcf445a8b2a9a458b4"},
-    {file = "zerobouncesdk-1.1.2.tar.gz", hash = "sha256:24810a2e39c963bc75b4732356b0fc8b10091f2c892f0c8b08fbb32640fdccaf"},
+    {file = "zerobouncesdk-2.2.0-py3-none-any.whl", hash = "sha256:34a68de30c164ff821f5a1163206e8160d922b7cac905e2634f23dbe2e9752ac"},
+    {file = "zerobouncesdk-2.2.0.tar.gz", hash = "sha256:a8b82d9e4f52744e30e6af71d6860fb3ac052e746729a3182d6f43cc75d3990f"},
 ]
 
 [package.dependencies]
 requests = ">=2.22.0"
+
+[package.extras]
+test = ["pytest (>=7.0.0)", "pytest-cov (>=4.0.0)"]
 
 [[package]]
 name = "zipp"
@@ -8931,4 +8934,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<3.14"
-content-hash = "529e1acbb1213421ef617f9dab309787cf81ea5d787eeffebc1bd38a42daf976"
+content-hash = "4623c61c35c4f06ffd4832e1416936fa1e959fc7e75c762c5d6b6dcd0a486888"
