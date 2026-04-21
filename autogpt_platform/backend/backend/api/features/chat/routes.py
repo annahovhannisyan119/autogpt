@@ -794,6 +794,7 @@ async def stream_chat_post(
     session_id: str,
     request: StreamChatRequest,
     user_id: str = Security(auth.get_user_id),
+    ctx: auth.RequestContext = Security(auth.get_request_context),
 ):
     """Start a new turn OR queue a follow-up — decided server-side.
 
@@ -941,6 +942,8 @@ async def stream_chat_post(
             is_user_message=request.is_user_message,
             context=request.context,
             file_ids=sanitized_file_ids,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
             mode=request.mode,
             model=request.model,
             request_arrival_at=request_arrival_at,
