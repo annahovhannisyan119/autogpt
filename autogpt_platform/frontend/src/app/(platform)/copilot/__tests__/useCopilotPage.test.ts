@@ -23,12 +23,18 @@ vi.mock("../useCopilotNotifications", () => ({
 vi.mock("../useWorkflowImportAutoSubmit", () => ({
   useWorkflowImportAutoSubmit: () => undefined,
 }));
+vi.mock("../useSendMessage", () => ({
+  useSendMessage: () => ({
+    onSend: vi.fn(),
+    isUploadingFiles: false,
+    pendingFilePartsRef: { current: [] },
+  }),
+}));
+vi.mock("../useSessionTitlePoll", () => ({
+  useSessionTitlePoll: () => undefined,
+}));
 vi.mock("../store", () => ({
   useCopilotUIStore: () => ({
-    sessionToDelete: null,
-    setSessionToDelete: vi.fn(),
-    isDrawerOpen: false,
-    setDrawerOpen: vi.fn(),
     copilotChatMode: "chat",
     copilotLlmModel: null,
     isDryRun: false,
@@ -40,15 +46,6 @@ vi.mock("../helpers/convertChatSessionToUiMessages", () => ({
 vi.mock("../helpers", () => ({
   deduplicateMessages: (msgs: unknown[]) => msgs,
 }));
-vi.mock("@/app/api/__generated__/endpoints/chat/chat", () => ({
-  useDeleteV2DeleteSession: () => ({ mutate: vi.fn(), isPending: false }),
-  useGetV2ListSessions: () => ({ data: undefined, isLoading: false }),
-  getGetV2ListSessionsQueryKey: () => ["sessions"],
-  getV2GetPendingMessages: vi.fn().mockResolvedValue({
-    status: 200,
-    data: { count: 0, messages: [] },
-  }),
-}));
 vi.mock("../helpers/queueFollowUpMessage", () => ({
   queueFollowUpMessage: (...args: unknown[]) =>
     mockQueueFollowUpMessage(...args),
@@ -56,17 +53,8 @@ vi.mock("../helpers/queueFollowUpMessage", () => ({
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
   toast: (...args: unknown[]) => mockToast(...args),
 }));
-vi.mock("@/lib/direct-upload", () => ({
-  uploadFileDirect: vi.fn(),
-}));
-vi.mock("@/lib/hooks/useBreakpoint", () => ({
-  useBreakpoint: () => "lg",
-}));
 vi.mock("@/lib/supabase/hooks/useSupabase", () => ({
   useSupabase: () => ({ isUserLoading: false, isLoggedIn: true }),
-}));
-vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: { CHAT_MODE_OPTION: "CHAT_MODE_OPTION" },
@@ -96,6 +84,7 @@ function makeBaseChatSession(overrides: Record<string, unknown> = {}) {
 function makeBaseCopilotStream(overrides: Record<string, unknown> = {}) {
   return {
     messages: [],
+    setMessages: vi.fn(),
     sendMessage: vi.fn(),
     stop: vi.fn(),
     status: "ready",
@@ -140,6 +129,23 @@ describe("useCopilotPage — backward pagination message ordering", () => {
     // Backward: pagedMessages (older) come first
     expect(result.current.messages[0]).toEqual(pagedMsg);
     expect(result.current.messages[1]).toEqual(currentMsg);
+  });
+});
+
+describe("useCopilotPage — onEnqueue and queuedMessages", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("exposes onEnqueue (delegating to onSend) and queuedMessages", () => {
+    mockUseChatSession.mockReturnValue(makeBaseChatSession());
+    mockUseCopilotStream.mockReturnValue(makeBaseCopilotStream());
+    mockUseLoadMoreMessages.mockReturnValue(makeBaseLoadMore());
+
+    const { result } = renderHook(() => useCopilotPage());
+
+    expect(typeof result.current.onEnqueue).toBe("function");
+    expect(Array.isArray(result.current.queuedMessages)).toBe(true);
   });
 });
 
