@@ -42,6 +42,10 @@ class ResponseType(str, Enum):
     BLOCK_OUTPUT = "block_output"
     REVIEW_REQUIRED = "review_required"
 
+    # Schedules
+    SCHEDULE_LIST = "schedule_list"
+    SCHEDULE_DELETED = "schedule_deleted"
+
     # MCP
     MCP_GUIDE = "mcp_guide"
     MCP_TOOLS_DISCOVERED = "mcp_tools_discovered"
